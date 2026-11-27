@@ -54,33 +54,12 @@ BASE = "".join(_BASE_PARTS)
 KEY = b"A7fK92LmXyQw8vRp"
 R = 6378137.0
 HERE = os.path.dirname(os.path.abspath(__file__))
-FROZEN = bool(getattr(sys, "frozen", False))          # PyInstaller
-ZIPAPP = bool(sys.argv) and os.path.basename(sys.argv[0]).lower().endswith(".pyz")
-PACKAGED = FROZEN or ZIPAPP
 
 
 def data_dir() -> str:
-    """可写数据目录。
-
-    四种运行形态各有各的写位置：
-      HP_TRACK_HOME 显式指定（安卓 APK / Chaquopy、只读安装目录、便携 U 盘）
-      PyInstaller  __file__ 指向临时解压目录，每次启动都变 → 必须放用户目录
-      zipapp       __file__ 是 zip 内的虚拟路径，不是真实目录 → 放 pyz 同目录
-      源码         就是脚本目录
-    """
+    """可写数据目录：HP_TRACK_HOME 显式指定，否则用脚本所在目录。"""
     override = os.environ.get("HP_TRACK_HOME")
-    if override:
-        d = os.path.abspath(override)
-        os.makedirs(d, exist_ok=True)
-        return d
-    if FROZEN:
-        base = (os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
-                or os.path.expanduser("~/.config"))
-        d = os.path.join(base, "hp-track")
-    elif ZIPAPP:
-        d = os.path.dirname(os.path.abspath(sys.argv[0]))
-    else:
-        d = HERE
+    d = os.path.abspath(override) if override else HERE
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -1063,14 +1042,6 @@ def classify_error(exc) -> tuple:
     return ("unknown", f"未归类的错误（{type(exc).__name__}）：导出诊断报告后再看。")
 
 
-def runtime_kind() -> str:
-    if FROZEN:
-        return "exe（PyInstaller onefile）"
-    if ZIPAPP:
-        return "pyz（zipapp）"
-    return "源码"
-
-
 # ---------------- 诊断报告 ----------------
 def diagnose(session: dict = None, run_state: dict = None, log=None, extra: dict = None) -> str:
     """生成可粘贴的纯文本诊断报告。
@@ -1085,7 +1056,6 @@ def diagnose(session: dict = None, run_state: dict = None, log=None, extra: dict
 
     lines = ["hp-track 诊断报告",
              f"生成时间：{now:%Y-%m-%d %H:%M:%S}（本机时区）",
-             f"运行形态：{runtime_kind()}",
              f"Python：{platform.python_version()} · {platform.platform()}",
              f"数据目录：{data_dir()}",
              f"监听端口：{extra.get('port') or 8737}",

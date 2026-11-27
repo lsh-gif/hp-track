@@ -239,9 +239,6 @@ td.n{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
     <div class="foot">本地运行 · 仅供研究 · <a href="/api/diagnose" download="hp-track-diagnose.txt"
       style="color:var(--muted)">导出诊断</a></div>
   </section>
-
-  <button class="btn ghost hidden" id="btnShutdown" type="button"
-          style="margin-top:14px">关闭本地服务</button>
 </div>
 
 <script>
@@ -644,28 +641,10 @@ function prefillPhone() {
   } catch (e) {}
 }
 
-function setupShutdown() {
-  const b = $('#btnShutdown');
-  b.classList.remove('hidden');
-  b.onclick = async () => {
-    if (!confirm('关闭本地服务？页面随即断开。')) return;
-    b.disabled = true; b.textContent = '正在关闭…';
-    try {
-      await fetch('/api/shutdown', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-      });
-    } catch (e) { /* 服务已退出，连接被切是预期结果 */ }
-    document.querySelector('.wrap').innerHTML =
-      '<div style="text-align:center;padding:80px 20px;color:#8b96a8;line-height:2">' +
-      '服务已关闭<br><span style="font-size:12px">可以关掉这个标签页了</span></div>';
-  };
-}
-
 // ---------- 启动 ----------
 (async () => {
   prefillPhone();
   const s = await api('/api/session');
-  if (s.ok && s.frozen) setupShutdown();
   if (s.ok && s.active && s.user) {
     enter(s.user);
     return;

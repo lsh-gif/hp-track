@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """school_web.py — 校园跑 WebUI
 
-启动:  python school_web.py [--port 8737]
-访问:  http://127.0.0.1:8737
+启动:  python school_web.py [--host 127.0.0.1] [--port 8737]
+访问:  本机 http://127.0.0.1:8737
+       局域网 --host 0.0.0.0 后用 http://<服务器IP>:8737
 
-接口全部在本地回环，不对外监听。认证与会话复用 school.py。
+默认只监听回环地址；--host 0.0.0.0 会开放到局域网，请只在可信网络使用。
+认证与会话复用 school.py。
 
 登录设计:
   密码  POST /api/login/password  {phone,password}
@@ -19,6 +21,7 @@
 """
 import argparse
 import datetime
+import ipaddress
 import json
 import math
 import os
@@ -37,41 +40,159 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import school as core
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PORT = 8737
+
+
+def _config_web_port() -> int:
+    """从 config.json 读 web_port；读不到/非法返回 0。"""
+    path = os.environ.get("HP_TRACK_CONFIG") or os.path.join(HERE, "config.json")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        port = int((raw or {}).get("web_port") or 0)
+    except (OSError, TypeError, ValueError):
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+
+def _default_port() -> int:
+    """优先级：HP_TRACK_PORT > config.json 的 web_port > 8737。"""
+    try:
+        port = int(os.environ.get("HP_TRACK_PORT") or 0)
+    except ValueError:
+        port = 0
+    if 1 <= port <= 65535:
+        return port
+    return _config_web_port() or 8737
+
+
+def _port_arg(text: str) -> int:
+    try:
+        port = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("端口必须是整数") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("端口必须在 1-65535 之间")
+    return port
+
+
+def _config_web_host() -> str:
+    """从 config.json 读 web_host；读不到返回空串。"""
+    path = os.environ.get("HP_TRACK_CONFIG") or os.path.join(HERE, "config.json")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        host = str((raw or {}).get("web_host") or "").strip()
+    except (OSError, TypeError, ValueError):
+        return ""
+    return host
+
+
+def _default_host() -> str:
+    """优先级：HP_TRACK_HOST > config.json 的 web_host > 127.0.0.1。"""
+    return (os.environ.get("HP_TRACK_HOST") or "").strip() or _config_web_host() or "127.0.0.1"
+
+
+def _host_arg(text: str) -> str:
+    host = text.strip()
+    if not host:
+        raise argparse.ArgumentTypeError("监听地址不能为空")
+    return host
+
+
+def _split_host_header(value: str):
+    """Host 头 → (host, port)；无法解析返回 ("", None)。"""
+    value = (value or "").strip().lower()
+    if not value:
+        return "", None
+    if value.startswith("["):
+        end = value.find("]")
+        if end < 0:
+            return "", None
+        host = value[1:end]
+        tail = value[end + 1:]
+        if not tail:
+            return host, None
+        if tail.startswith(":") and tail[1:].isdigit():
+            return host, int(tail[1:])
+        return "", None
+    if value.count(":") == 1:
+        host, _, port = value.partition(":")
+        if port.isdigit():
+            return host, int(port)
+        return "", None
+    return value, None
+
+
+def _hostname_allowed(host: str, extra=None) -> bool:
+    """只放行回环、IP 字面量与已知主机名，降低 DNS rebinding 风险。"""
+    host = (host or "").strip().strip("[]").lower().rstrip(".")
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return host in {str(h).lower() for h in (extra or set())}
+
+
+def _extra_hosts(bind_host: str) -> set:
+    hosts = set()
+    host = (bind_host or "").strip().lower()
+    if host and host not in ("0.0.0.0", "::", "127.0.0.1", "localhost"):
+        hosts.add(host)
+    try:
+        name = socket.gethostname().lower()
+        hosts.update({name, f"{name}.local", socket.getfqdn().lower()})
+    except OSError:
+        pass
+    return {h for h in hosts if h}
+
+
+def _format_url_host(host: str) -> str:
+    host = (host or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        return host
+    return f"[{host}]" if ":" in host else host
+
+
+def _lan_ips() -> list:
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ips.add(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = item[4][0]
+            if not ip.startswith("127."):
+                ips.add(ip)
+    except OSError:
+        pass
+    return sorted(ips)
+
+
+PORT = _default_port()
+HOST = _default_host()
 PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 SMS_COOLDOWN = 60
 
 
 def read_asset(name: str) -> bytes:
-    """读静态资源，兼容源码 / PyInstaller / zipapp 三种形态。
-
-    顺序上先查 HP_TRACK_INDEX（安卓 APK 由壳把 index.html 落到私有目录后指过来），
-    再查 exe 或 pyz 同目录，让用户能直接改 index.html 定制。
-    """
+    """读静态资源：先看 HP_TRACK_INDEX，再找与本文件同目录的 name。"""
     override = os.environ.get("HP_TRACK_INDEX")
     if override and os.path.isfile(override):
         with open(override, "rb") as f:
             return f.read()
 
-    cands = []
-    if core.FROZEN:
-        cands.append(os.path.join(os.path.dirname(sys.executable), name))
-        mei = getattr(sys, "_MEIPASS", None)
-        if mei:
-            cands.append(os.path.join(mei, name))
-    elif core.ZIPAPP:
-        cands.append(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), name))
-    cands.append(os.path.join(HERE, name))
-
-    for p in cands:
-        if os.path.isfile(p):
-            with open(p, "rb") as f:
-                return f.read()
-
-    if core.ZIPAPP:
-        import zipfile
-        with zipfile.ZipFile(os.path.abspath(sys.argv[0])) as z:
-            return z.read(name)
+    path = os.path.join(HERE, name)
+    if os.path.isfile(path):
+        with open(path, "rb") as f:
+            return f.read()
     raise FileNotFoundError(name)
 
 
@@ -124,7 +245,7 @@ class SessionExpired(Exception):
     """服务端 code=-2：X-Session-ID 失效。"""
 
 
-def sanitize_user(data) -> dict | None:
+def sanitize_user(data) -> "dict | None":   # 字符串注解：py3.8/3.9 导入时不求值
     if not isinstance(data, dict):
         return None
     out = {k: data.get(k) for k in USER_FIELDS if k in data}
@@ -453,15 +574,25 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _origin_ok(self) -> bool:
-        """挡掉外部页面直接 POST 到回环端口（CSRF）与 DNS rebinding。"""
+        """挡掉跨站请求与 DNS rebinding；支持回环、IP 与已知主机名。"""
         port = self.server.server_port
-        hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
-        if (self.headers.get("Host") or "").lower() not in hosts:
+        extra = getattr(self.server, "extra_hosts", set())
+        host, host_port = _split_host_header(self.headers.get("Host") or "")
+        if not _hostname_allowed(host, extra):
             return False
-        org = (self.headers.get("Origin") or "").lower()
-        if org and org not in {f"http://{h}" for h in hosts}:
+        if host_port is not None and host_port != port:
             return False
-        return True
+        org = (self.headers.get("Origin") or "").strip()
+        if not org:
+            return True
+        u = urlparse(org)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return False
+        if u.port is not None and u.port != port:
+            return False
+        if not _hostname_allowed(u.hostname, extra):
+            return False
+        return u.hostname.lower().rstrip(".") == host.lower().rstrip(".")
 
     # ---- 通用结果 ----
     def _relogin(self, msg="登录已过期，请重新登录"):
@@ -484,6 +615,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = urlparse(self.path).path
         try:
+            if p.startswith("/api/") and not self._origin_ok():
+                return self._json({"ok": False, "error": "来源校验失败"}, 403)
             if p in ("/", "/index.html"):
                 try:
                     self._send(200, read_asset("index.html"), "text/html; charset=utf-8")
@@ -499,7 +632,6 @@ class Handler(BaseHTTPRequestHandler):
                     "active": STATE["user"] is not None,
                     "expired": STATE["expired"],
                     "restore_error": STATE["restore_error"],
-                    "frozen": core.PACKAGED,
                     "port": self.server.server_port,
                     "cached": ({
                         "phone": core.mask_phone(cached.get("phone")),
@@ -575,9 +707,6 @@ class Handler(BaseHTTPRequestHandler):
                 if info.get("code") == 1:
                     adopt(c, info)
                 self._json(self._user_bundle())
-            elif p == "/api/shutdown":
-                self._json({"ok": True})
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
         except Exception as e:  # noqa: BLE001
@@ -789,8 +918,7 @@ class Handler(BaseHTTPRequestHandler):
 def _force_utf8_stdio():
     """Windows 控制台/CI 的默认代码页可能是 cp1252/GBK，中文 print 会 UnicodeEncodeError。
 
-    冻结产物（exe）里绝对不能因为一行日志把服务打死，所以统一把 stdio 设成 UTF-8；
-    失败就退化成 replace，不抛异常。
+    统一把 stdio 设成 UTF-8；失败就退化成 replace，不抛异常，别让一行日志把服务打死。
     """
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -802,12 +930,16 @@ def _force_utf8_stdio():
 def main():
     _force_utf8_stdio()
     ap = argparse.ArgumentParser(description="校园跑 WebUI")
-    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--host", type=_host_arg, default=HOST,
+                    help=f"监听地址（默认 {HOST}；0.0.0.0 允许局域网访问）")
+    ap.add_argument("--port", type=_port_arg, default=PORT,
+                    help=f"监听端口（默认 {PORT}；也可用 HP_TRACK_PORT / config.json 的 web_port）")
     ap.add_argument("--browser", action="store_true", help="启动后自动打开浏览器")
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     a = ap.parse_args()
-    url = f"http://127.0.0.1:{a.port}"
-    open_browser = not a.no_browser and (core.PACKAGED or a.browser)
+    local_host = "127.0.0.1" if a.host in ("0.0.0.0", "::") else a.host
+    url = f"http://{_format_url_host(local_host)}:{a.port}"
+    open_browser = not a.no_browser and a.browser
 
     # 双击重复启动时复用已有实例，只把页面顶到前面
     if port_in_use(a.port):
@@ -835,9 +967,21 @@ def main():
             STATE["restore_error"] = f"恢复会话失败: {e}"
             print(STATE["restore_error"])
 
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    try:
+        srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    except OSError as e:
+        print(f"启动失败：无法监听 {a.host}:{a.port}（{e}）")
+        print(f"提示：端口被占用时换一个端口，例如 --port {a.port + 1}")
+        return
+    srv.extra_hosts = _extra_hosts(a.host)
     srv.daemon_threads = True
-    print(f"WebUI  {url}")
+    print(f"WebUI  监听 {a.host}:{a.port}")
+    print(f"本机访问 {url}")
+    if a.host in ("0.0.0.0", "::"):
+        for ip in _lan_ips():
+            print(f"局域网访问 http://{ip}:{a.port}")
+    elif a.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"局域网访问 http://{_format_url_host(a.host)}:{a.port}")
     print(f"数据目录 {core.data_dir()}")
     if open_browser:
         threading.Timer(0.8, webbrowser.open, [url]).start()
