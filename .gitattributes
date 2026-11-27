@@ -5,11 +5,6 @@
 *.html text eol=lf
 *.md   text eol=lf
 *.sh   text eol=lf
-*.spec text eol=lf
 *.json text eol=lf
 
 *.png  binary
-*.jar  binary
-*.class binary
-*.dex  binary
-*.exe  binary

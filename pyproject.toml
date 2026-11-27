@@ -4,7 +4,7 @@
 [tool.ruff]
 line-length = 120
 target-version = "py39"
-extend-exclude = [".build", "dist", "build", "android"]
+extend-exclude = [".venv", "dist", "build"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
