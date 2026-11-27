@@ -15,13 +15,19 @@ src/
   index.html    网页控制台页面
   pure_aes.py   纯标准库 AES
   config.json   本地配置（含手机号和密码，已被 .gitignore 忽略）
+  config.example.json  配置模板（复制成 config.json 后填自己的信息）
 tests/
   selftest_autoact.py   离线自测（不联网）
 ```
 
 ## 配置
 
-编辑 `src/config.json`：
+先复制模板，再编辑 `src/config.json`：
+
+```bash
+copy src\config.example.json src\config.json   # Windows
+cp src/config.example.json src/config.json     # Linux / macOS
+```
 
 ```json
 {

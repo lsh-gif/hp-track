@@ -147,6 +147,15 @@ def case_config():
     check("未覆盖项保持原值", merged["times"] == ["07:30", "19:00"])
 
 
+def case_template():
+    path = os.path.join(ROOT, "src", "config.example.json")
+    check("配置模板存在", os.path.isfile(path), path)
+    with open(path, encoding="utf-8-sig") as f:
+        cfg = A.normalize_config(json.load(f))
+    check("模板可解析", cfg["times"] == ["06:30"] and cfg["web_port"] == 8737, cfg["times"])
+    check("模板是占位手机号", cfg["phone"] == "13800000000", cfg["phone"])
+
+
 def case_web_port():
     cfg = A.normalize_config({"web_port": 8899})
     check("配置保留 web_port", cfg["web_port"] == 8899)
@@ -389,6 +398,8 @@ def main():
     case_runs()
     print("autoact 配置")
     case_config()
+    print("autoact 配置模板")
+    case_template()
     print("autoact 网页端口")
     case_web_port()
     print("autoact 局域网访问")
