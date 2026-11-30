@@ -380,6 +380,18 @@ def case_runlog():
     check("--no-log 不建运行日志", path2 == "" and log2 is base)
 
 
+def case_run_state():
+    base = {"status": "check_failed", "record_id": 123, "start_ms": 1, "duration_ms": 600000}
+    rejected = dict(base, verdict="invalid")
+    check("check_failed 仍可续跑", A.core.run_resumable(base))
+    check("verdict=invalid 判为不合格", A.core.run_rejected(rejected))
+    check("verdict=unknown 不算不合格", not A.core.run_rejected(dict(base, verdict="unknown")))
+    check("created 不算不合格", not A.core.run_rejected(dict(base, status="created")))
+    check("discarded 不算未收尾", not A.core.run_unresolved(dict(base, status="discarded")))
+    view = W.run_state_view(rejected)
+    check("前端状态带 rejected", bool(view) and view.get("rejected") is True)
+
+
 def case_logger():
     path = os.path.join(tempfile.mkdtemp(prefix="hp-track-log-"), "autoact.log")
     log = A.Logger(path=path, echo=False)
@@ -416,6 +428,8 @@ def main():
     case_cli()
     print("autoact 运行日志")
     case_runlog()
+    print("记录状态")
+    case_run_state()
     print("autoact 日志")
     case_logger()
     print(f"\n{'=' * 46}\nPASS {len(PASSED)}  FAIL {len(FAILED)}")

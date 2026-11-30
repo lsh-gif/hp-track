@@ -532,7 +532,7 @@ const RUN_STATUS_CN = {
 function renderPending() {
   const rs = RUN_STATE;
   const key = rs
-    ? `${rs.status}|${rs.record_id || ''}|${rs.unresolved}|${rs.resumable}|${rs.remaining || ''}`
+    ? `${rs.status}|${rs.record_id || ''}|${rs.unresolved}|${rs.resumable}|${rs.rejected}|${rs.remaining || ''}`
     : '';
   if (key === PENDING_KEY) return;
   PENDING_KEY = key;
@@ -543,22 +543,29 @@ function renderPending() {
   const id = rs.record_id ? ` · record_id=${rs.record_id}` : '';
   const up = rs.uploaded_points ? ` · 已传 ${rs.uploaded_points} 点` : '';
   const resumeBtn = $('#btnResume'), resolveBtn = $('#btnResolve');
+  const rejected = !!rs.rejected;
 
-  if (rs.resumable) {
+  // 「已核实，清掉」始终可用：服务端判无效时续跑只会反复失败，不能把用户困在这里
+  resolveBtn.classList.remove('hidden');
+  if (rs.resumable && !rejected) {
     resumeBtn.classList.remove('hidden');
-    resolveBtn.classList.add('hidden');
     const left = Number(rs.remaining || 0);
     const tail = left > 0
       ? `还差约 ${Math.ceil(left / 60)} 分钟才够时长，点「继续提交」会等到点后自动提交同一条记录。`
       : '时长已经够了，点「继续提交」直接提交这条记录。';
     $('#pendingText').textContent =
-      `上次记录可续跑：${RUN_STATUS_CN[rs.status] || rs.status}${id}${up}。${tail}不会新建记录。`;
+      `上次记录可续跑：${RUN_STATUS_CN[rs.status] || rs.status}${id}${up}。${tail}不会新建记录。`
+      + '若服务端已判它无效、或你不想再交它，点「已核实，清掉」只清本地状态。';
+  } else if (rejected) {
+    resumeBtn.classList.add('hidden');
+    $('#pendingText').textContent =
+      `上次记录被服务端判为不合格：${RUN_STATUS_CN[rs.status] || rs.status}${id}${up}。`
+      + '继续提交只会重复失败。确认后点「已核实，清掉」再新建；小程序里那条记录需自行处理。';
   } else {
     resumeBtn.classList.add('hidden');
-    resolveBtn.classList.remove('hidden');
     $('#pendingText').textContent =
       `上次记录没法续跑：${RUN_STATUS_CN[rs.status] || rs.status}${id}${up}。`
-      + '先到小程序核实这条记录，再点右侧按钮；直接重跑会在服务器上多建一条。';
+      + '先到小程序核实这条记录，再点「已核实，清掉」；直接重跑会在服务器上多建一条。';
   }
 }
 
@@ -578,6 +585,7 @@ $('#btnResume').onclick = async () => {
 };
 
 $('#btnResolve').onclick = async () => {
+  if (!confirm('确认已核实：服务器上这条记录不用再交，只清掉本地状态？')) return;
   const r = await api('/api/run/resolve', {});
   if (!r.ok) { $('#pendingText').textContent = r.error || '操作失败'; return; }
   await poll();

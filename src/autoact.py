@@ -690,6 +690,10 @@ def execute_once(cfg, log) -> tuple:
 
         prev = core.load_run_state()
         if core.run_unresolved(prev):
+            if core.run_rejected(prev):
+                log(f"上次记录被服务端判为不合格 record_id={prev.get('record_id')}；"
+                    "续跑只会重复失败，本次跳过。确认无需处理请运行 school.py abandon 后重跑")
+                return "skipped", f"不合格 record_id={prev.get('record_id')}"
             if core.run_resumable(prev) and cfg.get("resume", True):
                 log(f"发现可续记录 record_id={prev.get('record_id')} status={prev.get('status')}，"
                     f"本次改为续跑（还差 {core.run_remaining_ms(prev) // 1000}s）")
@@ -728,7 +732,10 @@ def run_with_retries(cfg, log) -> tuple:
             return outcome, detail
         state = core.load_run_state()
         if core.run_unresolved(state):
-            if core.run_resumable(state):
+            if core.run_rejected(state):
+                log(f"本地记录已被服务端判为不合格（record_id={state.get('record_id')}），"
+                    "不会自动重试；school.py abandon 后重跑，或 resume --accept-invalid 强交")
+            elif core.run_resumable(state):
                 log(f"本地记录可续跑（status={state.get('status')} record_id={state.get('record_id')}），"
                     "本次不立即重试；下次触发会自动续跑，也可手动 school.py resume")
             else:
@@ -1030,7 +1037,10 @@ def cmd_status(a) -> int:
         print(f"  已跑 {core.run_moving_ms(state) // 1000}s / 剩余 {core.run_remaining_ms(state) // 1000}s"
               f"  可续跑：{'是' if core.run_resumable(state) else '否'}"
               f"  未收尾：{'是' if core.run_unresolved(state) else '否'}")
-        if core.run_unresolved(state) and not core.run_resumable(state):
+        if core.run_rejected(state):
+            print("  提示：服务端已判这条不合格，续跑不会成功；运行 school.py abandon 后重跑，"
+                  "或 school.py resume --accept-invalid 强交")
+        elif core.run_unresolved(state) and not core.run_resumable(state):
             print("  提示：结果不确定的记录不会自动重试；到小程序核实后运行 school.py abandon")
 
     print(f"日志：{LOG_FILE}")

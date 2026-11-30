@@ -323,6 +323,7 @@ def run_state_view(state: dict):
             "uploaded_points": state.get("uploaded_points"),
             "unresolved": core.run_unresolved(state),
             "resumable": resumable,
+            "rejected": core.run_rejected(state),
             "remaining": (core.run_remaining_ms(state) // 1000) if resumable else None,
             "distance": state.get("distance"),
             "duration_ms": state.get("duration_ms")}
@@ -344,6 +345,10 @@ def run_job(mileage: int, wait: int, force: bool = False, accept_invalid: bool =
 
         prev = core.load_run_state()
         if core.run_unresolved(prev) and not force:
+            if core.run_rejected(prev):
+                raise RuntimeError(
+                    f"服务端已判上次记录不合格（record_id={prev.get('record_id')}），"
+                    "再提交也只会重复失败；点「已核实，清掉」后重新开始")
             if core.run_resumable(prev):
                 raise RuntimeError(
                     f"上次记录还能续跑（{prev.get('status')} / record_id={prev.get('record_id')}），"
@@ -836,14 +841,18 @@ class Handler(BaseHTTPRequestHandler):
         prev = core.load_run_state()
         if core.run_unresolved(prev) and not force:
             resumable = core.run_resumable(prev)
+            rejected = core.run_rejected(prev)
             return self._json({
-                "ok": False, "unresolved": True, "can_resume": resumable,
+                "ok": False, "unresolved": True, "can_resume": resumable, "rejected": rejected,
                 "status": prev.get("status"), "record_id": prev.get("record_id"),
                 "remaining": core.run_remaining_ms(prev) // 1000,
-                "error": (f"上次记录还能续跑（{prev.get('status')} / record_id={prev.get('record_id')}），"
-                          "先把它交完再新建" if resumable else
-                          f"上次记录未收尾（{prev.get('status')} / record_id={prev.get('record_id')}），"
-                          "先到小程序核实，再点「已核实」；直接重跑会在服务器上多建一条"),
+                "error": (
+                    f"服务端已判上次记录不合格（record_id={prev.get('record_id')}），"
+                    "再提交也只会重复失败；点「已核实，清掉」后重新开始" if rejected else
+                    f"上次记录还能续跑（{prev.get('status')} / record_id={prev.get('record_id')}），"
+                    "先把它交完再新建" if resumable else
+                    f"上次记录未收尾（{prev.get('status')} / record_id={prev.get('record_id')}），"
+                    "先到小程序核实，再点「已核实」；直接重跑会在服务器上多建一条"),
             })
 
         accept_invalid = bool(b.get("accept_invalid"))
@@ -881,6 +890,12 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "status": state.get("status"),
                 "error": (f"状态 {state.get('status')} 不能续跑：只有 created / check_failed 可以；"
                           "create_unknown / finish_unknown 请到小程序核实"),
+            })
+        if core.run_rejected(state) and not bool(b.get("accept_invalid")):
+            return self._json({
+                "ok": False, "status": state.get("status"), "rejected": True,
+                "error": ("服务端上次已判这条记录不合格，继续提交只会重复失败；"
+                          "确认不用处理请点「已核实，清掉」后重新开始"),
             })
 
         wait = bool(b.get("wait", True))

@@ -410,6 +410,15 @@ def run_resumable(state: dict) -> bool:
             and bool(state.get("record_id")) and bool(state.get("start_ms")))
 
 
+def run_rejected(state: dict) -> bool:
+    """服务端预校验是否已明确判过这条记录不合格。
+
+    这类记录的时间/轨迹已经钉死，再续跑只会得到同样的结论；除非确认要
+    接受不合格结果（resume --accept-invalid），否则应 abandon 后重跑。
+    """
+    return bool(state) and state.get("status") == "check_failed" and state.get("verdict") == "invalid"
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -764,9 +773,11 @@ def cmd_abandon(a):
 def cmd_run(a):
     prev = load_run_state()
     if run_unresolved(prev) and not a.force:
+        hint = ("服务端已判这条记录不合格，再续跑只会重复失败；确认后先跑 school.py abandon"
+                if run_rejected(prev) else
+                "先到小程序核实；确认无需处理后再用 abandon 收尾")
         sys.exit(f"上次记录未收尾：status={prev.get('status')} record_id={prev.get('record_id')} "
-                 f"slot={prev.get('slot')}。先到小程序核实；确认无需处理后再用 abandon 收尾，"
-                 f"或用 --force 强跑（会在服务器上多建一条）")
+                 f"slot={prev.get('slot')}。{hint}，或用 --force 强跑（会在服务器上多建一条）")
     if run_unresolved(prev) and a.force:
         print(f"警告：忽略未收尾记录 status={prev.get('status')} record_id={prev.get('record_id')}")
 
@@ -861,6 +872,9 @@ def cmd_resume(a):
     if not run_resumable(state):
         sys.exit(f"当前状态 {state.get('status')} 不能续跑：只有 created / check_failed "
                  f"且已拿到 record_id 的记录可以继续；create_unknown / finish_unknown 请到小程序核实")
+    if run_rejected(state) and not a.accept_invalid:
+        sys.exit("服务端上次已判这条记录不合格，继续续跑只会重复失败；"
+                 "确认不用处理请跑 abandon，确实要接受不合格结果请加 --accept-invalid")
 
     remaining = run_remaining_ms(state)
     if remaining > 0:
@@ -946,16 +960,17 @@ def submit_record(post, state: dict, profile: dict, accept_invalid: bool = False
     log(f"提交 {distance}m / {body['running_time']}s / {steps} 步 / 配速 {pace} min/km")
 
     state["status"] = "checking"
+    state.pop("verdict", None)                  # 本轮结果未知，先清掉上一轮的判定
     save_run_state(state)
     ck = post("/xcxapi/checkRecord/", {"a": enc(body)})
     kind, reason, _ = check_verdict(ck)
     log(f"checkRecord → {kind}" + (f"（{reason}）" if reason else ""))
     if kind == "unknown":
-        state.update(status="check_failed", reason=reason)
+        state.update(status="check_failed", reason=reason, verdict="unknown")
         save_run_state(state)
         raise ValueError(f"校验状态无法识别：{reason}")
     if kind == "invalid" and not accept_invalid:
-        state.update(status="check_failed", reason=reason)
+        state.update(status="check_failed", reason=reason, verdict="invalid")
         save_run_state(state)
         raise ValueError(f"服务端预校验不通过：{reason}")
     if kind == "invalid":
@@ -1101,6 +1116,9 @@ def diagnose(session: dict = None, run_state: dict = None, log=None, extra: dict
                      f"  未收尾：{'是' if run_unresolved(run_state) else '否'}")
         reason = run_state.get("reason") or run_state.get("error")
         lines.append(f"  失败原因：{redact(reason) if reason else '（无）'}")
+        if run_rejected(run_state):
+            lines.append("  提示：服务端已判这条不合格，续跑不会成功；先 abandon 再重跑，"
+                         "或 resume --accept-invalid 强交")
         if run_state.get("submission_end_ms"):
             lines.append(f"  submission_end_ms={run_state.get('submission_end_ms')}（已钉住）")
 
